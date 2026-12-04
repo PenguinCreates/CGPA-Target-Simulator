@@ -69,16 +69,9 @@ function AccessGate() {
     const reference = new URLSearchParams(window.location.search).get('reference')
       || new URLSearchParams(window.location.search).get('trxref');
     void requestAccess(session, reference || undefined)
-      .then(({ access, expiresAt }) => {
+      .then(({ access }) => {
         if (!active) return;
         setHasAccess(access);
-        try {
-          const cacheKey = `studyline.verified-access.${session.user.id}`;
-          if (access) localStorage.setItem(cacheKey, JSON.stringify({ expiresAt: expiresAt || null }));
-          else localStorage.removeItem(cacheKey);
-        } catch {
-          // Access still works online if browser storage is unavailable.
-        }
         if (reference) {
           window.history.replaceState({}, '', window.location.pathname);
           setMessage(access ? 'Payment confirmed. Your access is ready.' : 'Payment is not confirmed yet. Please try again shortly.');
@@ -86,23 +79,6 @@ function AccessGate() {
       })
       .catch((error: unknown) => {
         if (!active) return;
-        try {
-          const cachedValue = localStorage.getItem(`studyline.verified-access.${session.user.id}`);
-          let cached = false;
-          if (cachedValue === '1') {
-            cached = true; // Preserve offline access for existing lifetime customers.
-          } else if (cachedValue) {
-            const cachedPlan = JSON.parse(cachedValue) as { expiresAt?: string | null };
-            cached = !cachedPlan.expiresAt || Date.parse(cachedPlan.expiresAt) > Date.now();
-          }
-          if (cached && !reference) {
-            setHasAccess(true);
-            setMessage('Offline mode: using this device’s last verified access.');
-            return;
-          }
-        } catch {
-          // Fall through to the connection error below.
-        }
         setMessage(error instanceof Error ? error.message : 'Could not verify access.');
       });
     return () => { active = false; };
