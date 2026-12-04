@@ -38,6 +38,26 @@ const MIME_TYPES = {
   '.map': 'application/json',
 };
 
+function collectStaticFiles(root, current = root, files = new Map()) {
+  if (!fs.existsSync(root)) return files;
+  for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
+    const absolutePath = path.join(current, entry.name);
+    if (entry.isDirectory()) {
+      collectStaticFiles(root, absolutePath, files);
+    } else if (entry.isFile()) {
+      const key = path.relative(root, absolutePath).split(path.sep).join('/');
+      files.set(key, {
+        content: fs.readFileSync(absolutePath),
+        extension: path.extname(absolutePath).toLowerCase(),
+      });
+    }
+  }
+  return files;
+}
+
+const STATIC_FILES = collectStaticFiles(STATIC_ROOT);
+
 function getAppName() {
   try {
     const appJsonPath = path.resolve(__dirname, '..', 'app.json');
@@ -66,10 +86,38 @@ function toScriptString(value) {
     .replaceAll('&', '\\u0026');
 }
 
-function serveManifest(platform, res) {
-  const manifestPath = path.join(STATIC_ROOT, platform, 'manifest.json');
+function requestOrigin(req) {
+  const forwardedHost = req.headers['x-forwarded-host'];
+  const rawHost = (typeof forwardedHost === 'string' ? forwardedHost : req.headers.host || '')
+    .split(',')[0]
+    .trim();
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  const rawProto = (typeof forwardedProto === 'string' ? forwardedProto : 'https')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const protocol = rawProto === 'http' || rawProto === 'https' ? rawProto : 'https';
 
-  if (!fs.existsSync(manifestPath)) {
+  try {
+    const origin = new URL(`${protocol}://${rawHost}`);
+    if (origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) {
+      return 'https://localhost';
+    }
+    return origin.origin;
+  } catch {
+    return 'https://localhost';
+  }
+}
+
+function serveManifest(platform, res) {
+  const manifestKey = platform === 'ios'
+    ? 'ios/manifest.json'
+    : platform === 'android'
+      ? 'android/manifest.json'
+      : '';
+  const manifestAsset = STATIC_FILES.get(manifestKey);
+
+  if (!manifestAsset) {
     res.writeHead(404, { 'content-type': 'application/json' });
     res.end(
       JSON.stringify({ error: `Manifest not found for platform: ${platform}` }),
@@ -77,24 +125,20 @@ function serveManifest(platform, res) {
     return;
   }
 
-  const manifest = fs.readFileSync(manifestPath, 'utf-8');
   res.writeHead(200, {
     'content-type': 'application/json',
     'expo-protocol-version': '1',
     'expo-sfv-version': '0',
   });
-  res.end(manifest);
+  res.end(manifestAsset.content);
 }
 
 function serveLandingPage(req, res, landingPageTemplate, appName) {
-  const forwardedProto = req.headers['x-forwarded-proto'];
-  const protocol = forwardedProto || 'https';
-  const host = req.headers['x-forwarded-host'] || req.headers['host'];
-  const baseUrl = `${protocol}://${host}`;
+  const origin = requestOrigin(req);
+  const host = new URL(origin).host;
   const expsUrl = `exps://${host}${basePath}`;
 
   const html = landingPageTemplate
-    .replace(/BASE_URL_PLACEHOLDER/g, baseUrl)
     .replace(/EXPS_URL_ATTRIBUTE_PLACEHOLDER/g, escapeHtml(expsUrl))
     .replace(/EXPS_URL_JSON_PLACEHOLDER/g, toScriptString(expsUrl))
     .replace(/APP_NAME_PLACEHOLDER/g, escapeHtml(appName));
@@ -104,36 +148,50 @@ function serveLandingPage(req, res, landingPageTemplate, appName) {
 }
 
 function serveStaticFile(urlPath, res) {
-  const safePath = path.normalize(urlPath).replace(/^(\.\.(\/|\\|$))+/, '');
-  const filePath = path.join(STATIC_ROOT, safePath);
-
-  if (!filePath.startsWith(STATIC_ROOT)) {
+  let decodedPath;
+  try {
+    decodedPath = decodeURIComponent(urlPath);
+  } catch {
+    res.writeHead(400);
+    res.end('Bad Request');
+    return;
+  }
+  if (decodedPath.includes('\0')) {
+    res.writeHead(400);
+    res.end('Bad Request');
+    return;
+  }
+  const segments = decodedPath.replace(/\\/g, '/').split('/').filter(Boolean);
+  if (segments.includes('..')) {
     res.writeHead(403);
     res.end('Forbidden');
     return;
   }
-
-  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+  const key = segments.filter((segment) => segment !== '.').join('/');
+  const asset = STATIC_FILES.get(key);
+  if (!asset) {
     res.writeHead(404);
     res.end('Not Found');
     return;
   }
 
-  const ext = path.extname(filePath).toLowerCase();
-  const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-  const content = fs.readFileSync(filePath);
+  const contentType = MIME_TYPES[asset.extension] || 'application/octet-stream';
   res.writeHead(200, { 'content-type': contentType });
-  res.end(content);
+  res.end(asset.content);
 }
 
 const landingPageTemplate = fs.readFileSync(TEMPLATE_PATH, 'utf-8');
 const appName = getAppName();
 
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url || '/', `http://${req.headers.host}`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  const url = new URL(req.url || '/', 'http://localhost');
   let pathname = url.pathname;
 
-  if (basePath && pathname.startsWith(basePath)) {
+  if (basePath && (pathname === basePath || pathname.startsWith(`${basePath}/`))) {
     pathname = pathname.slice(basePath.length) || '/';
   }
 
