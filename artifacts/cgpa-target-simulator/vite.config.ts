@@ -71,8 +71,17 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const names = await caches.keys();
+    const hasPreviousShell = names.some((name) => name.startsWith('studyline-shell-') && name !== CACHE_NAME);
     await Promise.all(names.filter((name) => name.startsWith('studyline-shell-') && name !== CACHE_NAME).map((name) => caches.delete(name)));
     await self.clients.claim();
+    if (!hasPreviousShell) return;
+
+    // Give pending local plan saves a brief chance to finish before refreshing open tabs.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    await Promise.allSettled(windows
+      .filter((client) => client.url.startsWith(self.location.origin))
+      .map((client) => client.navigate(client.url)));
   })());
 });
 
