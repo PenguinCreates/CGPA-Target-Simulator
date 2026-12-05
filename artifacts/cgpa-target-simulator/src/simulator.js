@@ -1,8 +1,7 @@
 import { readSavedState, readThemePreference, saveAppState, saveThemePreference } from './storage.js';
-import { calculateCgpaMetrics, CGPA_GRADE_POINTS, CGPA_GRADES } from '../../../lib/cgpa-calculations.js';
 
-const GRADE_POINTS = CGPA_GRADE_POINTS;
-const GRADES = CGPA_GRADES;
+const GRADES = ['A', 'B+', 'B', 'C+', 'C', 'D+', 'D', 'F'];
+const GRADE_POINTS = Object.freeze({ A: 4, 'B+': 3.5, B: 3, 'C+': 2.5, C: 2, 'D+': 1.5, D: 1, F: 0 });
 const ACCOUNT_BUBBLE_POSITION_KEY = 'studyline.account-bubble-position';
 let nextId = 1;
 const id = (prefix) => `${prefix}-${Date.now().toString(36)}-${nextId++}`;
@@ -164,61 +163,7 @@ async function loadState() {
   return { state: normalizeState(stored.value), source: stored.source };
 }
 
-export function derive(state) {
-  return calculateCgpaMetrics(state);
-}
-
-function semesterTotals(term, gradeScale = GRADE_POINTS) {
-  return term.courses.reduce((totals, item) => {
-    const courseCredits = numeric(item.creditHours);
-    totals.credits += courseCredits;
-    totals.qualityPoints += courseCredits * (gradeScale[item.gradeEarned] ?? 0);
-    return totals;
-  }, { credits: 0, qualityPoints: 0 });
-}
-
-export function summarizeSemester(term, gradeScale = GRADE_POINTS) {
-  const { credits, qualityPoints } = semesterTotals(term, gradeScale);
-  const gpa = credits ? qualityPoints / credits : 0;
-  return {
-    credits,
-    gpa,
-    label: `${format(credits, 1)} completed credits · ${format(gpa, 2)} GPA`,
-  };
-}
-
-export function summarizeCumulativeSemesters(semesters, gradeScale = GRADE_POINTS) {
-  let credits = 0;
-  let qualityPoints = 0;
-  return semesters.map((term, index) => {
-    const totals = semesterTotals(term, gradeScale);
-    credits += totals.credits;
-    qualityPoints += totals.qualityPoints;
-    const cgpa = credits ? qualityPoints / credits : null;
-    const name = term.name || `Semester ${index + 1}`;
-    return {
-      id: term.id,
-      name,
-      cgpa,
-      label: `Cumulative CGPA after ${name}: ${cgpa === null ? 'No graded credits yet' : format(cgpa)}`,
-    };
-  });
-}
-
-export function statusFor(data) {
-  const { requiredFutureGpa, remainingCreditsAfterScenario, projectedQualityPoints, targetTotalQualityPoints, maxGradePoint = 4 } = data;
-  if (!data.graduationCreditsValid) return { kind: 'warning', label: 'Graduation credits needed', copy: 'Enter the total credit hours required for your degree.' };
-  if (data.remainingCreditsToGraduation < 0) return { kind: 'warning', label: 'Credits exceed degree total', copy: 'Your completed credits are higher than the graduation-credit setting. Check that total before using the projection.' };
-  if (data.scenarioExceedsRemainingCredits) return { kind: 'warning', label: 'Scenario exceeds remaining credits', copy: 'These hypothetical courses exceed the credits still needed for graduation. Adjust the scenario or degree total.' };
-  if (!data.targetValid) return { kind: 'warning', label: 'Target needed', copy: 'Enter a target from 0.00 to 4.00 to see your projection.' };
-  if (requiredFutureGpa > maxGradePoint) return { kind: 'unreachable', label: 'Mathematically Impossible', copy: `This target would require more than a ${format(maxGradePoint, 2)} average in the remaining graduation credits.` };
-  if (requiredFutureGpa < 2) return { kind: 'success', label: 'Easily Achievable', copy: 'The remaining average needed is below 2.0. The what-if courses are included in this calculation.' };
-  if (data.remainingCreditsAfterScenario === 0 && projectedQualityPoints >= targetTotalQualityPoints) return { kind: 'success', label: 'Goal met at graduation', copy: 'Your completed record and what-if courses meet the target quality points for the graduation-credit total.' };
-  if (requiredFutureGpa >= 3.7) return { kind: 'warning', label: 'A focused stretch', copy: 'This is possible on a 4.0 scale, but it calls for a consistently strong average in your remaining credits.' };
-  return { kind: 'success', label: 'Within reach', copy: 'This average across your remaining graduation credits would bring you to your goal.' };
-}
-
-const formatRequired = (value) => value === Infinity ? '∞' : value === null ? '—' : format(value);
+const formatRequired = (value) => value === '∞' || value === '—' ? value : value == null ? '—' : format(Number(value));
 
 function gradeOptions(selected) {
   return GRADES.map((grade) => `<option value="${grade}" ${grade === selected ? 'selected' : ''}>${grade}</option>`).join('');
@@ -231,7 +176,7 @@ function gradeScaleMarkup(gradeScale) {
   </div>`).join('');
 }
 
-function semesterMarkup(term, index, collapsedSemesters = new Set(), cumulativeSummary) {
+function semesterMarkup(term, index, collapsedSemesters = new Set(), semesterSummary) {
   const courses = term.courses.map((c) => `
     <div class="course-row">
       <label class="sr-only" for="course-name-${c.id}">Course name</label>
@@ -242,7 +187,6 @@ function semesterMarkup(term, index, collapsedSemesters = new Set(), cumulativeS
       <select id="course-grade-${c.id}" class="field grade" data-kind="course-grade" data-semester="${escaped(term.id)}" data-course="${escaped(c.id)}" data-testid="select-course-grade-${escaped(c.id)}" aria-label="Grade earned">${gradeOptions(c.gradeEarned)}</select>
       <button type="button" class="button-icon" data-action="remove-course" data-semester="${escaped(term.id)}" data-course="${escaped(c.id)}" data-testid="button-remove-course-${escaped(c.id)}" aria-label="Remove ${escaped(c.name || 'course')}">×</button>
     </div>`).join('');
-  const summary = summarizeSemester(term);
   const collapsed = collapsedSemesters.has(term.id);
   return `<article class="semester-card" data-semester-card="${escaped(term.id)}">
     <div class="semester-head">
@@ -253,11 +197,11 @@ function semesterMarkup(term, index, collapsedSemesters = new Set(), cumulativeS
         <label class="sr-only" for="semester-name-${term.id}">Semester name</label>
         <input id="semester-name-${term.id}" class="semester-name" data-kind="semester-name" data-semester="${escaped(term.id)}" data-testid="input-semester-name-${escaped(term.id)}" aria-label="Semester name" value="${escaped(term.name)}">
       </div>
-      <span class="semester-summary" data-term-summary="${escaped(term.id)}" aria-label="${escaped(summary.label)}">${escaped(summary.label)}</span>
+      <span class="semester-summary" data-term-summary="${escaped(term.id)}" aria-label="${escaped(semesterSummary.label)}">${escaped(semesterSummary.label)}</span>
     </div>
-    <div class="semester-cumulative" data-cumulative-summary="${escaped(term.id)}" role="status" aria-label="${escaped(cumulativeSummary.label)}">
-      <span data-cumulative-label>Cumulative CGPA after ${escaped(cumulativeSummary.name)}</span>
-      <strong data-cumulative-value>${cumulativeSummary.cgpa === null ? '—' : format(cumulativeSummary.cgpa)}</strong>
+    <div class="semester-cumulative" data-cumulative-summary="${escaped(term.id)}" role="status" aria-label="${escaped(semesterSummary.cumulativeLabel)}">
+      <span data-cumulative-label>Cumulative CGPA after ${escaped(semesterSummary.name)}</span>
+      <strong data-cumulative-value>${semesterSummary.cgpa === null ? '—' : format(semesterSummary.cgpa)}</strong>
     </div>
     <div id="semester-content-${escaped(term.id)}" class="semester-content" ${collapsed ? 'hidden' : ''}>
       <div class="course-table-head" aria-hidden="true"><span>Course</span><span style="text-align:right">Credits</span><span style="text-align:center">Grade</span><span></span></div>
@@ -309,13 +253,11 @@ function accountMarkup(account) {
   </details>`;
 }
 
-function render(root, state, saved = true, collapsedSemesters = new Set(), gradeScaleExpanded = true, account = {}) {
-  const data = derive(state);
-  const cumulativeSummaries = summarizeCumulativeSemesters(state.semesters, state.gradeScale);
+function render(root, state, calculation, saved = true, collapsedSemesters = new Set(), gradeScaleExpanded = true, account = {}) {
+  const { metrics: data, status, semesters: cumulativeSummaries } = calculation;
   const currentGpa = data.currentCumulativeGpa;
   const predictedGpa = data.predictedCgpa;
-  const status = statusFor(data);
-  const required = data.requiredFutureGpa;
+  const required = data.requiredFutureGpaDisplay;
   const targetInputValue = state.target.targetCgpa === '' ? '' : Number(state.target.targetCgpa).toFixed(2);
   root.innerHTML = `
     <div class="app-shell dashboard-shell min-h-screen w-full">
@@ -328,6 +270,7 @@ function render(root, state, saved = true, collapsedSemesters = new Set(), grade
           ${accountMarkup(account)}
         </div>
       </header>
+      <p class="paywall-notice" data-testid="calculation-error" role="alert" hidden></p>
       <main class="main-content mx-auto w-full max-w-7xl">
         <section class="dashboard-intro" aria-labelledby="page-title">
           <div><div class="eyebrow">YOUR DEGREE, IN FOCUS</div><h1 id="page-title">CGPA target simulator</h1>
@@ -462,8 +405,9 @@ function render(root, state, saved = true, collapsedSemesters = new Set(), grade
     </div>`;
 }
 
-function refreshOutputs(root, state, saved) {
-  const data = derive(state), status = statusFor(data), required = data.requiredFutureGpa;
+function refreshOutputs(root, state, calculation, saved) {
+  const { metrics: data, status, semesters } = calculation;
+  const required = data.requiredFutureGpaDisplay;
   const set = (testid, value) => root.querySelectorAll(`[data-testid="${testid}"]`).forEach((node) => { node.textContent = value; });
   set('text-required-gpa', formatRequired(required));
   set('text-required-gpa-detail', formatRequired(required));
@@ -500,19 +444,20 @@ function refreshOutputs(root, state, saved) {
   set('text-credits-earned', `${format(data.totalCreditsEarned, 1)} credits`);
   set('text-quality-points', `${format(data.totalQualityPoints, 1)} points`);
   set('text-summary-cgpa', `${data.currentCumulativeGpa === null ? '—' : format(data.currentCumulativeGpa)} out of 4.0`);
-  for (const term of state.semesters) {
-    const node = root.querySelector(`[data-term-summary="${term.id}"]`);
+  const termNodes = new Map([...root.querySelectorAll('[data-term-summary]')]
+    .map((node) => [node.dataset.termSummary, node]));
+  for (const summary of semesters) {
+    const node = termNodes.get(String(summary.id));
     if (!node) continue;
-    const summary = summarizeSemester(term, state.gradeScale);
     node.textContent = summary.label;
     node.setAttribute('aria-label', summary.label);
   }
   const cumulativeNodes = new Map([...root.querySelectorAll('[data-cumulative-summary]')]
     .map((node) => [node.dataset.cumulativeSummary, node]));
-  for (const summary of summarizeCumulativeSemesters(state.semesters, state.gradeScale)) {
+  for (const summary of semesters) {
     const node = cumulativeNodes.get(String(summary.id));
     if (!node) continue;
-    node.setAttribute('aria-label', summary.label);
+    node.setAttribute('aria-label', summary.cumulativeLabel);
     const label = node.querySelector('[data-cumulative-label]');
     if (label) label.textContent = `Cumulative CGPA after ${summary.name}`;
     const value = node.querySelector('[data-cumulative-value]');
@@ -524,6 +469,9 @@ function refreshOutputs(root, state, saved) {
 
 export function mountSimulator(root, account = {}) {
   let state = sampleState();
+  let calculation = null;
+  let calculationRevision = 0;
+  let calculationTimer = null;
   let chart = null;
   let chartCanvas = null;
   let ChartConstructor = null;
@@ -561,11 +509,8 @@ export function mountSimulator(root, account = {}) {
     }
     if (fallback) fallback.hidden = true;
     canvas.hidden = false;
-    const labels = state.semesters.map((term, index) => term.name || `Semester ${index + 1}`);
-    const values = state.semesters.map((term) => {
-      const { credits, gpa } = summarizeSemester(term, state.gradeScale);
-      return credits ? Number(gpa.toFixed(3)) : null;
-    });
+    const labels = calculation?.semesters.map((term) => term.name) ?? [];
+    const values = calculation?.semesters.map((term) => term.credits ? Number(term.gpa.toFixed(3)) : null) ?? [];
     const target = numeric(state.target.targetCgpa, 0, 4);
     const computed = getComputedStyle(document.documentElement);
     const primary = computed.getPropertyValue('--primary').trim();
@@ -649,7 +594,50 @@ export function mountSimulator(root, account = {}) {
     chartVisible = true;
     updateChart();
   };
-  const refresh = (saved = false) => { refreshOutputs(root, state, saved); updateChart(); };
+  const requestCalculation = async () => {
+    const accessToken = await account.getAccessToken?.();
+    if (!accessToken) {
+      account.onAccessRevoked?.();
+      throw new Error('Sign in again to calculate your plan.');
+    }
+    const response = await fetch('/api/paystack/calculate', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(state),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (response.status === 401 || response.status === 403) account.onAccessRevoked?.();
+    if (!response.ok) throw new Error(result.error || 'The calculation service is unavailable.');
+    return result;
+  };
+  const showCalculationError = (error) => {
+    const notice = root.querySelector('[data-testid="calculation-error"]');
+    if (!notice) return;
+    notice.textContent = error instanceof Error ? error.message : 'Could not calculate this plan.';
+    notice.hidden = false;
+  };
+  const refresh = (saved = false) => {
+    const revision = ++calculationRevision;
+    if (calculationTimer !== null) window.clearTimeout(calculationTimer);
+    calculationTimer = window.setTimeout(async () => {
+      calculationTimer = null;
+      try {
+        const result = await requestCalculation();
+        if (destroyed || revision !== calculationRevision) return;
+        calculation = result;
+        const notice = root.querySelector('[data-testid="calculation-error"]');
+        if (notice) notice.hidden = true;
+        refreshOutputs(root, state, calculation, saved);
+        updateChart();
+      } catch (error) {
+        if (destroyed || revision !== calculationRevision) return;
+        showCalculationError(error);
+      }
+    }, 180);
+  };
   const setTheme = (dark, persistPreference = false) => {
     document.documentElement.classList.toggle('dark', dark);
     if (persistPreference) {
@@ -699,7 +687,7 @@ export function mountSimulator(root, account = {}) {
         : result === 'localStorage'
           ? 'Saved on this device; IndexedDB unavailable'
           : 'Could not save on this device';
-      refreshOutputs(root, state, message);
+      if (calculation) refreshOutputs(root, state, calculation, message);
     }
     if (pendingSave) void flushSave();
   };
@@ -712,11 +700,25 @@ export function mountSimulator(root, account = {}) {
     if (immediate) return flushSave();
     saveTimer = window.setTimeout(() => { void flushSave(); }, 180);
   };
-  const paint = (saved = true) => {
-    render(root, state, saved, collapsedSemesters, gradeScaleExpanded, account);
-    accountBubblePosition = positionAccountBubble(root, accountBubblePosition);
-    refresh(saved);
-    observeChart();
+  const paint = async (saved = true) => {
+    const revision = ++calculationRevision;
+    if (calculationTimer !== null) window.clearTimeout(calculationTimer);
+    calculationTimer = null;
+    root.setAttribute('aria-busy', 'true');
+    try {
+      const result = await requestCalculation();
+      if (destroyed || revision !== calculationRevision) return;
+      calculation = result;
+      render(root, state, calculation, saved, collapsedSemesters, gradeScaleExpanded, account);
+      accountBubblePosition = positionAccountBubble(root, accountBubblePosition);
+      root.setAttribute('aria-busy', 'false');
+      observeChart();
+      updateChart();
+    } catch (error) {
+      if (destroyed || revision !== calculationRevision) return;
+      root.innerHTML = `<div class="paywall-notice" role="alert">${escaped(error instanceof Error ? error.message : 'Could not calculate this plan.')}</div>`;
+      root.setAttribute('aria-busy', 'false');
+    }
   };
   const setGradeScaleExpanded = (expanded) => {
     gradeScaleExpanded = expanded;
@@ -725,10 +727,8 @@ export function mountSimulator(root, account = {}) {
     if (toggle) toggle.setAttribute('aria-expanded', String(expanded));
     if (content) content.hidden = !expanded;
   };
-  render(root, state, 'Loading saved plan…', collapsedSemesters, gradeScaleExpanded, account);
-  accountBubblePosition = positionAccountBubble(root, accountBubblePosition);
+  root.innerHTML = '<p class="paywall-status" role="status">Checking your paid access…</p>';
   setTheme(systemThemeQuery.matches);
-  observeChart();
   root.setAttribute('aria-busy', 'true');
   root.inert = true;
   void (async () => {
@@ -748,7 +748,7 @@ export function mountSimulator(root, account = {}) {
     ready = true;
     root.inert = false;
     root.setAttribute('aria-busy', 'false');
-    paint(saved.source === 'indexeddb');
+    await paint(saved.source === 'indexeddb');
     gradeScaleAutoCollapseTimer = window.setTimeout(() => {
       if (!gradeScaleUserToggled && !destroyed) setGradeScaleExpanded(false);
     }, 26000);
@@ -1243,6 +1243,7 @@ export function mountSimulator(root, account = {}) {
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     stopAutoScroll();
     if (gradeScaleAutoCollapseTimer !== null) window.clearTimeout(gradeScaleAutoCollapseTimer);
+    if (calculationTimer !== null) window.clearTimeout(calculationTimer);
     if (chartObserver) chartObserver.disconnect();
     if (chartIdleHandle !== null) {
       if (chartIdleUsesTimeout) window.clearTimeout(chartIdleHandle);

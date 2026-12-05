@@ -12,7 +12,13 @@ globalThis.localStorage = (() => {
   };
 })();
 
-const { derive, parseImportedState, statusFor, summarizeCumulativeSemesters, summarizeSemester } = await import('../src/simulator.js');
+const { parseImportedState } = await import('../src/simulator.js');
+const {
+  calculateCgpaMetrics: derive,
+  getCgpaStatus: statusFor,
+  summarizeCumulativeSemesters,
+  summarizeSemester,
+} = await import('../../../lib/cgpa-calculations.js');
 const storage = await import('../src/storage.js');
 const { calculate: calculateMobile } = await import('../../cgpa-target-mobile/lib/cgpa-calculations.ts');
 

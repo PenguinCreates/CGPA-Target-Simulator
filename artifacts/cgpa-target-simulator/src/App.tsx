@@ -39,6 +39,14 @@ function AccessGate() {
   const signOut = useCallback(() => {
     void supabase?.auth.signOut();
   }, []);
+  const getAccessToken = useCallback(async () => {
+    const { data } = await supabase?.auth.getSession() ?? { data: { session: null } };
+    return data.session?.access_token ?? null;
+  }, []);
+  const handleAccessRevoked = useCallback(() => {
+    setHasAccess(false);
+    setMessage('Your paid access could not be confirmed. Please sign in again.');
+  }, []);
 
   useEffect(() => {
     if (!supabase) {
@@ -143,6 +151,8 @@ function AccessGate() {
           }
           accountEmail={session.user.email || ''}
           onSignOut={signOut}
+          getAccessToken={getAccessToken}
+          onAccessRevoked={handleAccessRevoked}
         />
       </div>
     );
@@ -196,7 +206,7 @@ function AccessGate() {
           </div>
         )}
         {message && <p className="paywall-status" role="status" aria-live="polite">{message}</p>}
-        <p className="paywall-footnote">Your payment is linked to this account. Studyline stores course plans on this device.</p>
+        <p className="paywall-footnote">Your payment is linked to this account. Plans stay on this device; paid calculations need an internet connection.</p>
         <nav className="paywall-legal" aria-label="Legal information">
           <a href={`${legalBaseUrl}terms.html`}>Terms</a>
           <span aria-hidden="true">·</span>
@@ -213,16 +223,20 @@ function Simulator({
   accountName,
   accountEmail,
   onSignOut,
+  getAccessToken,
+  onAccessRevoked,
 }: {
   accountName: string;
   accountEmail: string;
   onSignOut: () => void;
+  getAccessToken: () => Promise<string | null>;
+  onAccessRevoked: () => void;
 }) {
   const mountRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!mountRef.current) return;
-    return mountSimulator(mountRef.current, { accountName, accountEmail, onSignOut });
-  }, [accountName, accountEmail, onSignOut]);
+    return mountSimulator(mountRef.current, { accountName, accountEmail, onSignOut, getAccessToken, onAccessRevoked });
+  }, [accountName, accountEmail, onSignOut, getAccessToken, onAccessRevoked]);
   return <div ref={mountRef} />;
 }
 
