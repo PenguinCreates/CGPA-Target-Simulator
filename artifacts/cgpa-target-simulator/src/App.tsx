@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createClient, type Session } from '@supabase/supabase-js';
-import { mountSimulator } from './simulator.js';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
@@ -257,11 +256,29 @@ function Simulator({
   onAccessRevoked: () => void;
 }) {
   const mountRef = useRef<HTMLDivElement>(null);
+  const [loadError, setLoadError] = useState(false);
   useEffect(() => {
-    if (!mountRef.current) return;
-    return mountSimulator(mountRef.current, { accountName, accountEmail, onSignOut, getAccessToken, onAccessRevoked });
+    let active = true;
+    let dispose: (() => void) | undefined;
+    setLoadError(false);
+    void import('./simulator.js')
+      .then(({ mountSimulator }) => {
+        if (!active || !mountRef.current) return;
+        dispose = mountSimulator(mountRef.current, { accountName, accountEmail, onSignOut, getAccessToken, onAccessRevoked });
+      })
+      .catch(() => {
+        if (active) setLoadError(true);
+      });
+    return () => {
+      active = false;
+      dispose?.();
+    };
   }, [accountName, accountEmail, onSignOut, getAccessToken, onAccessRevoked]);
-  return <div ref={mountRef} />;
+  return (
+    <div ref={mountRef}>
+      {loadError && <p className="paywall-notice" role="alert">The planner could not load. Check your connection and refresh the page.</p>}
+    </div>
+  );
 }
 
 function App() {
