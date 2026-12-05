@@ -13,6 +13,12 @@ const supabase = supabaseUrl && supabaseAnonKey
 
 type AccessResult = { access: boolean; expiresAt?: string | null; planId?: string | null; error?: string };
 
+function getEmailConfirmationRedirectUrl() {
+  const url = new URL(import.meta.env.BASE_URL, window.location.origin);
+  url.searchParams.set('auth', 'signin');
+  return url.toString();
+}
+
 async function requestAccess(session: Session, reference?: string) {
   const response = await fetch(reference ? '/api/paystack/verify' : '/api/paystack/access', {
     method: reference ? 'POST' : 'GET',
@@ -31,7 +37,8 @@ function AccessGate() {
   const [session, setSession] = useState<Session | null>(null);
   const [ready, setReady] = useState(false);
   const [hasAccess, setHasAccess] = useState(false);
-  const [mode, setMode] = useState<'signin' | 'signup'>('signup');
+  const emailConfirmationRedirect = useRef(new URLSearchParams(window.location.search).get('auth') === 'signin');
+  const [mode, setMode] = useState<'signin' | 'signup'>(() => emailConfirmationRedirect.current ? 'signin' : 'signup');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [email, setEmail] = useState('');
@@ -54,12 +61,25 @@ function AccessGate() {
       return;
     }
     let active = true;
-    void supabase.auth.getSession().then(({ data }) => {
+    void (async () => {
+      const { data } = await supabase.auth.getSession();
       if (!active) return;
+      if (emailConfirmationRedirect.current) {
+        await supabase.auth.signOut({ scope: 'local' });
+        if (!active) return;
+        window.history.replaceState({}, '', window.location.pathname);
+        emailConfirmationRedirect.current = false;
+        setSession(null);
+        setMode('signin');
+        setMessage('Email confirmed. Please sign in to continue.');
+        setReady(true);
+        return;
+      }
       setSession(data.session);
       setReady(true);
-    });
+    })();
     const { data: listener } = supabase.auth.onAuthStateChange((_event, next) => {
+      if (emailConfirmationRedirect.current && next) return;
       setSession(next);
       setHasAccess(false);
       setMessage('');
@@ -99,11 +119,15 @@ function AccessGate() {
     setMessage('');
     try {
       const result = mode === 'signup'
-        ? await supabase.auth.signUp({ email: email.trim(), password })
+        ? await supabase.auth.signUp({
+            email: email.trim(),
+            password,
+            options: { emailRedirectTo: getEmailConfirmationRedirectUrl() },
+          })
         : await supabase.auth.signInWithPassword({ email: email.trim(), password });
       if (result.error) throw result.error;
       if (mode === 'signup' && !result.data.session) {
-        setMessage('Check your email to confirm your account, then sign in here.');
+        setMessage('Check your email. After confirming, you’ll return here to sign in.');
       } else if (mode === 'signup') {
         setMessage('Account created. Sign in after confirming your email.');
       }
